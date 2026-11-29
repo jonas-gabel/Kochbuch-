@@ -29,6 +29,7 @@ nav{display:flex;gap:6px;flex-wrap:wrap}
 nav a{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;text-decoration:none;color:var(--ink);font-weight:700;font-size:15px;border:1.5px dashed transparent}
 nav a:hover{border-color:var(--rule)}
 nav a[aria-current=page]{background:var(--paper);border:1.5px dashed var(--mut);box-shadow:0 2px 0 var(--rule)}
+.sync{font-size:13px;font-weight:700;color:var(--mut);white-space:nowrap}.sync::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mut);margin-right:6px;vertical-align:1px}.sync.on{color:var(--sage)}.sync.on::before{background:var(--sage)}.sync.off::before{background:var(--red)}
 .badge{background:var(--red);color:#fff;border-radius:999px;font-size:12px;padding:1px 8px}
 .scallop{height:14px;background:radial-gradient(circle at 10px 0,transparent 9px,var(--paper) 9.5px) 0 0/20px 14px repeat-x}
 .cover{margin:24px auto 0;max-width:820px;background:var(--paper);border-radius:28px 28px 0 0;padding:clamp(28px,5vw,52px) clamp(20px,5vw,56px) 26px;text-align:center;position:relative;box-shadow:0 1px 0 var(--rule)}
@@ -133,6 +134,7 @@ footer{text-align:center;padding:10px 0 40px;font-size:24px;color:var(--mut)}
     <a href="#vorrat" data-v="vorrat">Was kochen wir?</a>
     <a href="#einkauf" data-v="einkauf">Einkaufszettel <span class="badge" id="nb" hidden></span></a>
   </nav>
+  <span class="sync" id="sync" title="Gemeinsame Liste">verbinde …</span>
 </div></header>
 <main class="wrap" id="app" aria-live="polite"></main>
 <footer class="hand">mit Liebe gekocht · Jonas &amp; Nadine</footer>
@@ -146,6 +148,20 @@ let st={have:[],plan:[]};
 try{const s=JSON.parse(localStorage.getItem(KEY)||"null");if(s&&Array.isArray(s.have))st={have:s.have,plan:s.plan||[]}}catch(e){}
 let have=new Set(st.have),plan=new Set(st.plan),cat="Alle",confirmReset=false;
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({have:[...have],plan:[...plan]}))}catch(e){}};
+const DB="https://koch-buch-default-rtdb.europe-west1.firebasedatabase.app/kochbuch/RcZRxxgQ4gr2KialEXS36NcW";
+const enc=k=>encodeURIComponent(k).replace(/\./g,"%2E");
+const dec=k=>{try{return decodeURIComponent(k)}catch(e){return k}};
+const syncEl=()=>document.getElementById("sync");
+function setSync(ok){const s=syncEl();if(!s)return;s.className="sync "+(ok?"on":"off");s.textContent=ok?"gemeinsam synchron":"offline – nur auf diesem Handy"}
+function put(path,val){fetch(DB+path+".json",{method:val===null?"DELETE":"PUT",body:val===null?undefined:JSON.stringify(val)}).then(r=>setSync(r.ok)).catch(()=>setSync(false))}
+const setHave=(k,on)=>{on?have.add(k):have.delete(k);save();put("/have/"+enc(k),on?true:null)};
+const setPlan=(s,on)=>{on?plan.add(s):plan.delete(s);save();put("/plan/"+enc(s),on?true:null)};
+let first=true;
+function pull(){return fetch(DB+".json").then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
+ if(d===null&&first&&(have.size||plan.size)){const o={have:{},plan:{}};have.forEach(k=>o.have[enc(k)]=true);plan.forEach(s=>o.plan[enc(s)]=true);put("",o);first=false;setSync(true);return}
+ first=false;d=d||{};have=new Set(Object.keys(d.have||{}).map(dec));plan=new Set(Object.keys(d.plan||{}).map(dec));save();setSync(true);render(true)}).catch(()=>setSync(false))}
+let pt=null;const later=()=>{clearTimeout(pt);pt=setTimeout(pull,150)};
+function listen(){try{const es=new EventSource(DB+".json");es.addEventListener("put",later);es.addEventListener("patch",later);es.onerror=()=>setSync(false);es.onopen=()=>setSync(true)}catch(e){}setInterval(pull,30000)}
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const keys=r=>[...new Set(r.ing.map(i=>i[1]))];
 const missing=r=>keys(r).filter(k=>!have.has(k));
@@ -206,17 +222,19 @@ function render(keepScroll){const h=location.hash.slice(1)||"start";let v=h,html
  document.querySelectorAll("nav a").forEach(a=>{if(a.dataset.v===v)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current")});
  const nb=document.getElementById("nb");nb.hidden=!plan.size;nb.textContent=plan.size;
  if(keepScroll)scrollTo(0,y);else scrollTo(0,0)}
-app.addEventListener("change",e=>{const k=e.target.dataset.have;if(k===undefined)return;e.target.checked?have.add(k):have.delete(k);save();render(true)});
+app.addEventListener("change",e=>{const k=e.target.dataset.have;if(k===undefined)return;setHave(k,e.target.checked);render(true)});
 app.addEventListener("click",e=>{const t=e.target.closest("button");if(!t)return;
  if(t.dataset.cat){cat=t.dataset.cat;render(true)}
- else if(t.dataset.plan){e.preventDefault();const s=t.dataset.plan;plan.has(s)?plan.delete(s):plan.add(s);save();render(true)}
- else if(t.dataset.tog){const k=t.dataset.tog;have.has(k)?have.delete(k):have.add(k);confirmReset=false;save();render(true)}
- else if(t.id==="reset"){if(confirmReset){have.clear();confirmReset=false;save()}else confirmReset=true;render(true)}
+ else if(t.dataset.plan){e.preventDefault();const s=t.dataset.plan;setPlan(s,!plan.has(s));render(true)}
+ else if(t.dataset.tog){const k=t.dataset.tog;setHave(k,!have.has(k));confirmReset=false;render(true)}
+ else if(t.id==="reset"){if(confirmReset){have.clear();confirmReset=false;save();put("/have",null)}else confirmReset=true;render(true)}
  else if(t.id==="copy"){const pl=R.filter(r=>plan.has(r.slug)),ks=[...new Set(pl.flatMap(keys))].filter(k=>!have.has(k));
   const txt="Einkaufszettel:\n"+ks.map(k=>"- "+k).join("\n");const m=document.getElementById("cmsg");
   (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>m.textContent="Kopiert – jetzt einfach in eine Nachricht einfügen.",()=>m.textContent="Kopieren ging hier leider nicht.")}});
 addEventListener("hashchange",()=>render(false));
 render(false);
+pull();listen();
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)pull()});
 }
 </script>
 </body>
